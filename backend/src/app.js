@@ -49,3 +49,4 @@ app.use((error, _request, response, _next) => {
 });
 
 export { app };
+export default app;
