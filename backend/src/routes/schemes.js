@@ -23,12 +23,9 @@ function searchableText(value) {
   return String(value || "");
 }
 
-function getSavedSchemeIds(userId) {
-  return new Set(
-    db.prepare("SELECT scheme_id AS schemeId FROM saved_schemes WHERE user_id = ?")
-      .all(userId)
-      .map((row) => row.schemeId)
-  );
+async function getSavedSchemeIds(userId) {
+  const rows = await db.prepare("SELECT scheme_id AS schemeId FROM saved_schemes WHERE user_id = ?").all(userId);
+  return new Set(rows.map((row) => row.schemeId));
 }
 
 function checkIncomeLimit(cap, monthlyIncome) {
@@ -136,26 +133,14 @@ function scoreSchemeForUser(scheme, monthlyIncome) {
 export function createSchemesRouter() {
   const router = Router();
 
-  /**
-   * Example request:
-   * GET /api/schemes?category=Insurance&age=28&monthlyIncome=45000&search=health
-   *
-   * Example response:
-   * {
-   *   "schemes": [
-   *     { "id": "pm-jeevan-jyoti-bima-yojana", "name": "PM Jeevan Jyoti Bima Yojana", "category": "Insurance" }
-   *   ],
-   *   "savedSchemeIds": ["pm-jeevan-jyoti-bima-yojana"]
-   * }
-   */
-  router.get("/", (request, response) => {
+  router.get("/", async (request, response) => {
     const result = querySchema.safeParse(request.query);
     if (!result.success) {
       return response.status(400).json({ error: "Check the filter values for category, age, income, gender or occupation." });
     }
 
     const filteredSchemes = schemes.filter((scheme) => matchesFilters(scheme, result.data));
-    const savedSchemeIds = getSavedSchemeIds(request.user.id);
+    const savedSchemeIds = await getSavedSchemeIds(request.user.id);
 
     return response.json({
       schemes: filteredSchemes,
@@ -163,19 +148,8 @@ export function createSchemesRouter() {
     });
   });
 
-  /**
-   * Example request:
-   * GET /api/schemes/recommended
-   *
-   * Example response:
-   * {
-   *   "schemes": [
-   *     { "id": "pm-jan-dhan-yojana", "name": "PM Jan Dhan Yojana" }
-   *   ]
-   * }
-   */
-  router.get("/recommended", (request, response) => {
-    const user = db.prepare(
+  router.get("/recommended", async (request, response) => {
+    const user = await db.prepare(
       "SELECT id, monthly_income_paise AS monthlyIncomePaise FROM users WHERE id = ?"
     ).get(request.user.id);
 
@@ -187,53 +161,35 @@ export function createSchemesRouter() {
     const recommended = [...schemes]
       .sort((left, right) => scoreSchemeForUser(right, monthlyIncome) - scoreSchemeForUser(left, monthlyIncome))
       .slice(0, 3);
+    const savedSchemeIds = await getSavedSchemeIds(request.user.id);
 
     return response.json({
       schemes: recommended,
-      savedSchemeIds: [...getSavedSchemeIds(request.user.id)]
+      savedSchemeIds: [...savedSchemeIds]
     });
   });
 
-  /**
-   * Example request:
-   * GET /api/schemes/pm-jan-dhan-yojana
-   *
-   * Example response:
-   * {
-   *   "scheme": { "id": "pm-jan-dhan-yojana", "name": "PM Jan Dhan Yojana" },
-   *   "saved": true
-   * }
-   */
-  router.get("/:id", (request, response) => {
+  router.get("/:id", async (request, response) => {
     const scheme = schemes.find((item) => item.id === request.params.id);
     if (!scheme) {
       return response.status(404).json({ error: "Scheme not found." });
     }
 
+    const savedSchemeIds = await getSavedSchemeIds(request.user.id);
     return response.json({
       scheme,
-      saved: getSavedSchemeIds(request.user.id).has(scheme.id)
+      saved: savedSchemeIds.has(scheme.id)
     });
   });
 
-  /**
-   * Example request:
-   * POST /api/schemes/pm-jan-dhan-yojana/save
-   *
-   * Example response:
-   * {
-   *   "saved": true,
-   *   "schemeId": "pm-jan-dhan-yojana"
-   * }
-   */
-  router.post("/:id/save", (request, response) => {
+  router.post("/:id/save", async (request, response) => {
     const scheme = schemes.find((item) => item.id === request.params.id);
     if (!scheme) {
       return response.status(404).json({ error: "Scheme not found." });
     }
 
     try {
-      db.prepare(`
+      await db.prepare(`
         INSERT INTO saved_schemes (user_id, scheme_id)
         VALUES (?, ?)
         ON CONFLICT(user_id, scheme_id) DO NOTHING
@@ -246,23 +202,13 @@ export function createSchemesRouter() {
     }
   });
 
-  /**
-   * Example request:
-   * DELETE /api/schemes/pm-jan-dhan-yojana/save
-   *
-   * Example response:
-   * {
-   *   "saved": false,
-   *   "schemeId": "pm-jan-dhan-yojana"
-   * }
-   */
-  router.delete("/:id/save", (request, response) => {
+  router.delete("/:id/save", async (request, response) => {
     const scheme = schemes.find((item) => item.id === request.params.id);
     if (!scheme) {
       return response.status(404).json({ error: "Scheme not found." });
     }
 
-    const deleted = db.prepare(
+    const deleted = await db.prepare(
       "DELETE FROM saved_schemes WHERE user_id = ? AND scheme_id = ?"
     ).run(request.user.id, scheme.id);
 

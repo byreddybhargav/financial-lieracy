@@ -39,7 +39,7 @@ function monthRange(month) {
   return { start: `${month}-01`, end: nextMonth };
 }
 
-function getUserGoals(userId) {
+async function getUserGoals(userId) {
   return db.prepare(`
     SELECT goals.id, goals.name, goals.target_paise AS targetPaise,
       goals.target_date AS targetDate,
@@ -52,20 +52,21 @@ function getUserGoals(userId) {
   `).all(userId);
 }
 
-function getSavingsTrend(userId, month) {
+async function getSavingsTrend(userId, month) {
   const [year, monthNumber] = month.split("-").map(Number);
   const months = Array.from({ length: 6 }, (_value, index) => (
     new Date(Date.UTC(year, monthNumber - 6 + index, 1)).toISOString().slice(0, 7)
   ));
   const firstDay = `${months[0]}-01`;
   const endDate = monthRange(month).end;
-  const earlier = db.prepare(`
+  const earlierRow = await db.prepare(`
     SELECT COALESCE(SUM(contributions.amount_paise), 0) AS amountPaise
     FROM goal_contributions AS contributions
     JOIN savings_goals AS goals ON goals.id = contributions.goal_id
     WHERE goals.user_id = ? AND contributions.saved_on < ?
-  `).get(userId, firstDay).amountPaise;
-  const monthlyTotals = db.prepare(`
+  `).get(userId, firstDay);
+  const earlier = earlierRow ? earlierRow.amountPaise : 0;
+  const monthlyTotals = await db.prepare(`
     SELECT substr(contributions.saved_on, 1, 7) AS month,
       SUM(contributions.amount_paise) AS amountPaise
     FROM goal_contributions AS contributions
@@ -84,31 +85,31 @@ function getSavingsTrend(userId, month) {
 
 export const financeRouter = Router();
 
-financeRouter.get("/dashboard", (request, response) => {
+financeRouter.get("/dashboard", async (request, response) => {
   const month = request.query.month || new Date().toISOString().slice(0, 7);
   if (!monthSchema.safeParse(month).success) {
     return response.status(400).json({ error: "Month must use YYYY-MM format." });
   }
 
   const range = monthRange(month);
-  const user = db.prepare(
+  const user = await db.prepare(
     "SELECT id, name, email, monthly_income_paise FROM users WHERE id = ?"
   ).get(request.user.id);
-  const transactions = db.prepare(`
+  const transactions = await db.prepare(`
     SELECT id, type, category, amount_paise AS amountPaise, note,
       transaction_date AS transactionDate
     FROM transactions
     WHERE user_id = ? AND transaction_date >= ? AND transaction_date < ?
     ORDER BY transaction_date DESC, id DESC
   `).all(request.user.id, range.start, range.end);
-  const budgets = db.prepare(`
+  const budgets = await db.prepare(`
     SELECT category, limit_paise AS limitPaise
     FROM budgets
     WHERE user_id = ? AND month = ?
     ORDER BY category
   `).all(request.user.id, month);
-  const goals = getUserGoals(request.user.id);
-  const savingsTrend = getSavingsTrend(request.user.id, month);
+  const goals = await getUserGoals(request.user.id);
+  const savingsTrend = await getSavingsTrend(request.user.id, month);
 
   return response.json({
     month,
@@ -120,32 +121,32 @@ financeRouter.get("/dashboard", (request, response) => {
   });
 });
 
-financeRouter.get("/goals", (request, response) => {
-  return response.json({ goals: getUserGoals(request.user.id) });
+financeRouter.get("/goals", async (request, response) => {
+  return response.json({ goals: await getUserGoals(request.user.id) });
 });
 
-financeRouter.post("/goals", (request, response) => {
+financeRouter.post("/goals", async (request, response) => {
   const result = goalSchema.safeParse(request.body);
   if (!result.success) {
     return response.status(400).json({ error: "Enter a goal name and a valid target amount and date." });
   }
 
   const { name, targetPaise, targetDate = null } = result.data;
-  const inserted = db.prepare(`
+  const inserted = await db.prepare(`
     INSERT INTO savings_goals (user_id, name, target_paise, target_date)
     VALUES (?, ?, ?, ?)
   `).run(request.user.id, name, targetPaise, targetDate);
 
-  return response.status(201).json({ goals: getUserGoals(request.user.id), goalId: Number(inserted.lastInsertRowid) });
+  return response.status(201).json({ goals: await getUserGoals(request.user.id), goalId: Number(inserted.lastInsertRowid) });
 });
 
-financeRouter.post("/goals/:id/contributions", (request, response) => {
+financeRouter.post("/goals/:id/contributions", async (request, response) => {
   const goalId = Number(request.params.id);
   if (!Number.isSafeInteger(goalId) || goalId < 1) {
     return response.status(400).json({ error: "Goal ID is invalid." });
   }
 
-  const goal = db.prepare("SELECT id FROM savings_goals WHERE id = ? AND user_id = ?")
+  const goal = await db.prepare("SELECT id FROM savings_goals WHERE id = ? AND user_id = ?")
     .get(goalId, request.user.id);
   if (!goal) return response.status(404).json({ error: "Savings goal not found." });
 
@@ -154,25 +155,26 @@ financeRouter.post("/goals/:id/contributions", (request, response) => {
     return response.status(400).json({ error: "Enter a positive savings amount in paise." });
   }
 
-  db.prepare("INSERT INTO goal_contributions (goal_id, amount_paise, saved_on) VALUES (?, ?, ?)")
+  await db.prepare("INSERT INTO goal_contributions (goal_id, amount_paise, saved_on) VALUES (?, ?, ?)")
     .run(goalId, result.data.amountPaise, new Date().toISOString().slice(0, 10));
 
-  const updatedGoal = getUserGoals(request.user.id).find((item) => item.id === goalId);
+  const goals = await getUserGoals(request.user.id);
+  const updatedGoal = goals.find((item) => item.id === goalId);
   return response.status(201).json({ goal: updatedGoal });
 });
 
-financeRouter.post("/transactions", (request, response) => {
+financeRouter.post("/transactions", async (request, response) => {
   const result = transactionSchema.safeParse(request.body);
   if (!result.success) {
     return response.status(400).json({ error: "Check the transaction amount, category, type, and date." });
   }
 
   const { type, category, amountPaise, note, transactionDate } = result.data;
-  const inserted = db.prepare(`
+  const inserted = await db.prepare(`
     INSERT INTO transactions (user_id, type, category, amount_paise, note, transaction_date)
     VALUES (?, ?, ?, ?, ?, ?)
   `).run(request.user.id, type, category, amountPaise, note, transactionDate);
-  const transaction = db.prepare(`
+  const transaction = await db.prepare(`
     SELECT id, type, category, amount_paise AS amountPaise, note,
       transaction_date AS transactionDate
     FROM transactions WHERE id = ? AND user_id = ?
@@ -181,20 +183,20 @@ financeRouter.post("/transactions", (request, response) => {
   return response.status(201).json({ transaction });
 });
 
-financeRouter.delete("/transactions/:id", (request, response) => {
+financeRouter.delete("/transactions/:id", async (request, response) => {
   const transactionId = Number(request.params.id);
   if (!Number.isSafeInteger(transactionId) || transactionId < 1) {
     return response.status(400).json({ error: "Transaction ID is invalid." });
   }
 
-  const result = db.prepare("DELETE FROM transactions WHERE id = ? AND user_id = ?")
+  const result = await db.prepare("DELETE FROM transactions WHERE id = ? AND user_id = ?")
     .run(transactionId, request.user.id);
   if (result.changes === 0) return response.status(404).json({ error: "Transaction not found." });
 
   return response.status(204).end();
 });
 
-financeRouter.put("/budgets/:category", (request, response) => {
+financeRouter.put("/budgets/:category", async (request, response) => {
   const { category } = request.params;
   if (!categoryNames.includes(category)) {
     return response.status(400).json({ error: "Choose a supported budget category." });
@@ -206,7 +208,7 @@ financeRouter.put("/budgets/:category", (request, response) => {
   }
 
   const { month, limitPaise } = result.data;
-  db.prepare(`
+  await db.prepare(`
     INSERT INTO budgets (user_id, month, category, limit_paise)
     VALUES (?, ?, ?, ?)
     ON CONFLICT (user_id, month, category)

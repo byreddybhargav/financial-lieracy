@@ -2,7 +2,7 @@ import jwt from "jsonwebtoken";
 import { db } from "../database/db.js";
 
 export function requireAuth(jwtSecret) {
-  return (request, response, next) => {
+  return async (request, response, next) => {
     const [scheme, token] = (request.get("authorization") || "").split(" ");
 
     if (scheme !== "Bearer" || !token) {
@@ -12,7 +12,7 @@ export function requireAuth(jwtSecret) {
     try {
       const payload = jwt.verify(token, jwtSecret, { algorithms: ["HS256"] });
       const userId = Number(payload.sub);
-      const user = db.prepare("SELECT id, email FROM users WHERE id = ?").get(userId);
+      const user = await db.prepare("SELECT id, email FROM users WHERE id = ?").get(userId);
 
       if (!user) {
         return response.status(401).json({ error: "Your session is no longer valid. Sign in again." });

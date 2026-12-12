@@ -37,27 +37,27 @@ function publicUser(user) {
 export function createAuthRouter(jwtSecret) {
   const router = Router();
 
-  router.get("/me", requireAuth(jwtSecret), (request, response) => {
-    const user = db.prepare(
+  router.get("/me", requireAuth(jwtSecret), async (request, response) => {
+    const user = await db.prepare(
       "SELECT id, name, email, monthly_income_paise FROM users WHERE id = ?"
     ).get(request.user.id);
     return response.json({ user: publicUser(user) });
   });
 
-  router.put("/me", requireAuth(jwtSecret), (request, response) => {
+  router.put("/me", requireAuth(jwtSecret), async (request, response) => {
     const result = z.object({ name: nameSchema }).safeParse(request.body);
     if (!result.success) {
       return response.status(400).json({ error: "Name must be 2 to 50 characters and contain only letters, spaces, dots, or hyphens." });
     }
 
-    db.prepare("UPDATE users SET name = ? WHERE id = ?").run(result.data.name, request.user.id);
-    const user = db.prepare(
+    await db.prepare("UPDATE users SET name = ? WHERE id = ?").run(result.data.name, request.user.id);
+    const user = await db.prepare(
       "SELECT id, name, email, monthly_income_paise FROM users WHERE id = ?"
     ).get(request.user.id);
     return response.json({ user: publicUser(user) });
   });
 
-  router.post("/signup", (request, response) => {
+  router.post("/signup", async (request, response) => {
     const result = signupSchema.safeParse(request.body);
     if (!result.success) {
       return response.status(400).json({ error: "Enter a valid name, email, password (at least 10 characters), and monthly income in paise." });
@@ -68,38 +68,36 @@ export function createAuthRouter(jwtSecret) {
     const month = new Date().toISOString().slice(0, 7);
 
     try {
-      // Create the account and its starter budgets as one database operation.
-      const createAccount = db.transaction(() => {
-        const inserted = db.prepare(
-          "INSERT INTO users (name, email, password_hash, monthly_income_paise) VALUES (?, ?, ?, ?)"
-        ).run(name, email, passwordHash, monthlyIncomePaise);
-        const userId = Number(inserted.lastInsertRowid);
-        const insertBudget = db.prepare(
-          "INSERT INTO budgets (user_id, month, category, limit_paise) VALUES (?, ?, ?, ?)"
-        );
+      const inserted = await db.prepare(
+        "INSERT INTO users (name, email, password_hash, monthly_income_paise) VALUES (?, ?, ?, ?)"
+      ).run(name, email, passwordHash, monthlyIncomePaise);
+      const userId = Number(inserted.lastInsertRowid);
+      const insertBudget = db.prepare(
+        "INSERT INTO budgets (user_id, month, category, limit_paise) VALUES (?, ?, ?, ?)"
+      );
 
-        for (const category of categories) {
-          insertBudget.run(userId, month, category.name, category.limitPaise);
-        }
+      for (const category of categories) {
+        await insertBudget.run(userId, month, category.name, category.limitPaise);
+      }
 
-        return db.prepare("SELECT id, name, email, monthly_income_paise FROM users WHERE id = ?").get(userId);
-      });
-
-      const user = createAccount();
+      const user = await db.prepare("SELECT id, name, email, monthly_income_paise FROM users WHERE id = ?").get(userId);
       return response.status(201).json({ user: publicUser(user), token: createToken(user.id, jwtSecret) });
     } catch (error) {
-      if (error.code === "SQLITE_CONSTRAINT_UNIQUE") {
+      if (
+        error.code === "SQLITE_CONSTRAINT_UNIQUE" ||
+        String(error.message || "").includes("UNIQUE constraint failed")
+      ) {
         return response.status(409).json({ error: "An account with this email already exists." });
       }
       throw error;
     }
   });
 
-  router.post("/login", (request, response) => {
+  router.post("/login", async (request, response) => {
     const result = loginSchema.safeParse(request.body);
     if (!result.success) return response.status(400).json({ error: "Enter a valid email and password." });
 
-    const user = db.prepare(
+    const user = await db.prepare(
       "SELECT id, name, email, password_hash, monthly_income_paise FROM users WHERE email = ?"
     ).get(result.data.email);
 
